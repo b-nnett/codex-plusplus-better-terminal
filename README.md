@@ -4,9 +4,9 @@ Codex++ tweak for improving Codex terminal panels.
 
 ## Features
 
-- Split Screen: shows the current terminal beside a second terminal when Codex has more than one terminal mounted. If only one terminal is mounted, Better Terminal opens a read-only mirror pane so the split layout is still useful for reading output while typing in the live pane.
-- Pop out to mini window: opens a compact snapshot of the active terminal output in a separate browser window.
-- Set tab title: assigns a persistent local alias to the active terminal tab.
-- Disable autoscroll: prevents terminal scroll containers from being forced back to the bottom while the lock is enabled.
+- Split Screen: right-click a terminal tab and choose "Open split snapshot". This opens a non-invasive split snapshot overlay without rearranging Codex's terminal layout.
+- Pop out to mini window: right-click a terminal tab and choose "Pop out to mini window". Pop-outs use an Electron mini-window from the main process, so they are not blocked by renderer popup rules.
+- Set tab title: right-click a terminal tab and choose "Set tab title" to assign a persistent local alias.
+- Disable autoscroll: right-click a terminal tab and choose "Disable autoscroll", or set it as the default in Settings.
 
-This is a renderer-only v0. It avoids private Codex terminal session APIs and uses reversible DOM marks so the tweak can be disabled cleanly.
+This v0 avoids private Codex terminal session APIs and uses reversible DOM marks so the tweak can be disabled cleanly.

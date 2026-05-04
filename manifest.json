@@ -1,0 +1,22 @@
+{
+  "id": "co.bennett.better-terminal",
+  "name": "Better Terminal",
+  "version": "0.1.0",
+  "githubRepo": "b-nnett/codex-plusplus-better-terminal",
+  "description": "Adds split view, pop-out snapshots, custom tab titles, and an autoscroll lock to Codex terminal panels.",
+  "author": {
+    "name": "bennett",
+    "url": "https://github.com/b-nnett"
+  },
+  "homepage": "https://github.com/b-nnett/codex-plusplus-better-terminal",
+  "tags": [
+    "terminal",
+    "ui",
+    "productivity"
+  ],
+  "scope": "renderer",
+  "main": "index.js",
+  "permissions": [
+    "settings"
+  ]
+}

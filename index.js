@@ -1,99 +1,36 @@
 /**
  * Better Terminal
  *
- * Terminal actions belong on terminal tabs. This tweak adds a context menu to
- * terminal tabs and keeps the settings page limited to persistent preferences.
+ * Terminal actions belong on terminal tabs. This tweak adds a tab context menu
+ * and only uses live Codex terminal surfaces, never copied terminal snapshots.
  */
 
 const STYLE_ID = "codexpp-better-terminal-style";
 const MENU_ATTR = "data-codexpp-better-terminal-menu";
+const POPOUT_ATTR = "data-codexpp-better-terminal-popout";
 const TITLE_ATTR = "data-codexpp-better-terminal-title";
 const ORIGINAL_TEXT_ATTR = "data-codexpp-better-terminal-original-text";
 const TAB_KEY_ATTR = "data-codexpp-better-terminal-tab-key";
-const SPLIT_OVERLAY_ATTR = "data-codexpp-better-terminal-split-overlay";
 const AUTOSCROLL_LOCK_ATTR = "data-codexpp-better-terminal-autoscroll-lock";
-const MAIN_STATE_KEY = "__codexppBetterTerminalMainState";
-const IPC_REQUEST = "request";
 const SCROLL_STICKINESS_PX = 8;
 
 /** @type {import("@codex-plusplus/sdk").Tweak} */
 module.exports = {
   start(api) {
-    if (api.process === "main") {
-      startMain(api);
-      return;
-    }
+    if (api.process !== "renderer") return;
     startRenderer(this, api);
   },
 
   stop() {
     const state = this._state;
-    if (!state) return;
-    if (state.process === "renderer") stopRenderer(state);
-    else if (typeof state.dispose === "function") state.dispose();
+    if (state) stopRenderer(state);
   },
 };
-
-function startMain(api) {
-  const { BrowserWindow, ipcMain } = require("electron");
-  const channel = `codexpp:${api.manifest.id}:${IPC_REQUEST}`;
-
-  const previous = globalThis[MAIN_STATE_KEY];
-  if (previous?.dispose) previous.dispose();
-
-  const state = {
-    process: "main",
-    windows: new Set(),
-    dispose() {
-      if (globalThis[MAIN_STATE_KEY] === state) delete globalThis[MAIN_STATE_KEY];
-      try {
-        ipcMain.removeHandler(channel);
-      } catch {}
-      for (const win of state.windows) {
-        try {
-          if (!win.isDestroyed()) win.close();
-        } catch {}
-      }
-      state.windows.clear();
-    },
-  };
-  globalThis[MAIN_STATE_KEY] = state;
-
-  ipcMain.handle(channel, (_event, payload) => {
-    if (payload?.type !== "popout") return { ok: false, error: "unknown request" };
-    const title = String(payload.title || "Codex Terminal");
-    const text = String(payload.text || "");
-    const win = new BrowserWindow({
-      width: 760,
-      height: 460,
-      minWidth: 420,
-      minHeight: 260,
-      title,
-      show: true,
-      alwaysOnTop: false,
-      webPreferences: {
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
-    });
-    state.windows.add(win);
-    win.on("closed", () => state.windows.delete(win));
-    win.loadURL(popoutDataUrl(title, text)).catch((error) => {
-      api.log.warn("[better-terminal] failed to load popout", String(error?.stack || error));
-    });
-    return { ok: true };
-  });
-
-  api.log.info("[better-terminal] main active");
-  return state;
-}
 
 function startRenderer(self, api) {
   globalThis.__codexppBetterTerminalState?.dispose?.();
 
   const state = {
-    process: "renderer",
     api,
     disposed: false,
     contextMenuEnabled: readBool(api, "context-menu-enabled", true),
@@ -102,7 +39,8 @@ function startRenderer(self, api) {
     observer: null,
     interval: null,
     menu: null,
-    splitOverlay: null,
+    popoutPanel: null,
+    popoutHeader: null,
     activeRoot: null,
     activeTab: null,
     scrollPositions: new WeakMap(),
@@ -123,7 +61,7 @@ function startRenderer(self, api) {
   state.onKeyDown = (event) => {
     if (event.key === "Escape") {
       closeContextMenu(state);
-      closeSplitOverlay(state);
+      closeLivePopout(state);
     }
   };
   state.onScroll = onScrollCapture(state);
@@ -151,7 +89,7 @@ function stopRenderer(state) {
   document.removeEventListener("scroll", state.onScroll, true);
   state.pageHandle?.unregister();
   closeContextMenu(state);
-  closeSplitOverlay(state);
+  closeLivePopout(state);
   restoreTabTitles();
   document.documentElement.removeAttribute(AUTOSCROLL_LOCK_ATTR);
   document.getElementById(STYLE_ID)?.remove();
@@ -177,9 +115,10 @@ function apply(state) {
   state.activeRoot = root;
   if (!root) {
     closeContextMenu(state);
-    closeSplitOverlay(state);
+    closeLivePopout(state);
     return;
   }
+  if (state.popoutPanel && !state.popoutPanel.isConnected) closeLivePopout(state);
   applyTabTitles(state, root);
   applyAutoscrollLock(state, root);
 }
@@ -222,63 +161,48 @@ function installStyles() {
       background: var(--color-token-list-hover-background, rgb(127 127 127 / 0.12));
     }
 
-    [${MENU_ATTR}="item"][aria-disabled="true"] {
-      cursor: default;
-      opacity: 0.5;
-    }
-
     [${MENU_ATTR}="separator"] {
       height: 1px;
       margin: 4px;
       background: var(--color-token-border-default, rgb(127 127 127 / 0.16));
     }
 
-    [${SPLIT_OVERLAY_ATTR}="root"] {
-      position: fixed;
-      inset: auto 24px 24px auto;
-      z-index: 2147483646;
-      display: grid;
-      width: min(920px, calc(100vw - 48px));
-      height: min(520px, calc(100vh - 96px));
-      grid-template-rows: auto minmax(0, 1fr);
-      overflow: hidden;
-      border: 1px solid var(--color-token-border-default, rgb(127 127 127 / 0.2));
-      border-radius: 12px;
-      background: var(--color-token-bg-primary, Canvas);
-      box-shadow: 0 18px 60px rgb(0 0 0 / 0.28);
-      color: var(--color-token-text-primary, CanvasText);
+    [${POPOUT_ATTR}="panel"] {
+      position: fixed !important;
+      inset: auto 24px 24px auto !important;
+      z-index: 2147483646 !important;
+      width: min(920px, calc(100vw - 48px)) !important;
+      height: min(540px, calc(100vh - 96px)) !important;
+      box-sizing: border-box !important;
+      padding: 42px 12px 12px !important;
+      border: 1px solid var(--color-token-border-default, rgb(127 127 127 / 0.2)) !important;
+      border-radius: 12px !important;
+      background: var(--color-token-bg-primary, Canvas) !important;
+      box-shadow: 0 18px 60px rgb(0 0 0 / 0.28) !important;
+      overflow: hidden !important;
     }
 
-    [${SPLIT_OVERLAY_ATTR}="header"] {
+    [${POPOUT_ATTR}="panel"] [data-codex-terminal] {
+      height: 100% !important;
+    }
+
+    [${POPOUT_ATTR}="header"] {
+      position: absolute;
+      inset: 0 0 auto 0;
+      z-index: 2;
       display: flex;
+      height: 34px;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 8px 10px;
       border-bottom: 1px solid var(--color-token-border-default, rgb(127 127 127 / 0.16));
+      background: var(--color-token-bg-primary, Canvas);
+      color: var(--color-token-text-primary, CanvasText);
+      padding: 0 10px;
       font: 600 12px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
 
-    [${SPLIT_OVERLAY_ATTR}="body"] {
-      display: grid;
-      min-height: 0;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-      gap: 1px;
-      background: var(--color-token-border-default, rgb(127 127 127 / 0.16));
-    }
-
-    [${SPLIT_OVERLAY_ATTR}="pane"] {
-      min-width: 0;
-      overflow: auto;
-      background: var(--color-token-bg-primary, Canvas);
-      padding: 10px;
-      white-space: pre-wrap;
-      word-break: break-word;
-      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      user-select: text;
-    }
-
-    [${SPLIT_OVERLAY_ATTR}="close"] {
+    [${POPOUT_ATTR}="close"] {
       border: 0;
       border-radius: 7px;
       background: transparent;
@@ -288,7 +212,7 @@ function installStyles() {
       padding: 4px 7px;
     }
 
-    [${SPLIT_OVERLAY_ATTR}="close"]:hover {
+    [${POPOUT_ATTR}="close"]:hover {
       background: var(--color-token-list-hover-background, rgb(127 127 127 / 0.12));
     }
   `;
@@ -314,8 +238,8 @@ function openContextMenu(state, x, y) {
   const menu = document.createElement("div");
   menu.setAttribute(MENU_ATTR, "root");
   menu.append(
-    menuItem("Open split snapshot", () => openSplitOverlay(state)),
-    menuItem("Pop out to mini window", () => popOutTerminal(state)),
+    menuItem("Open new terminal tab", () => openNewTerminalTab(state)),
+    menuItem(state.popoutPanel ? "Restore terminal" : "Pop out live terminal", () => toggleLivePopout(state)),
     menuItem("Set tab title", () => setActiveTabTitle(state)),
     separator(),
     menuItem(state.autoscrollLocked ? "Enable autoscroll" : "Disable autoscroll", () => {
@@ -357,69 +281,66 @@ function separator() {
   return node;
 }
 
-function openSplitOverlay(state) {
+function openNewTerminalTab(state) {
   const root = state.activeRoot || findTerminalRoot();
-  const pane = root ? findActiveTerminalPane(root) : null;
-  if (!pane) {
-    state.api.log.warn("[better-terminal] no terminal pane for split snapshot");
+  const input = root?.querySelector("textarea[aria-label='Terminal input'], .xterm-helper-textarea");
+  if (!input) {
+    state.api.log.warn("[better-terminal] no terminal input for new terminal tab");
     return;
   }
-  closeSplitOverlay(state);
-  const title = activeTabTitle(state);
-  const text = terminalText(pane) || "No terminal output yet.";
+  input.focus();
+  const event = new KeyboardEvent("keydown", {
+    key: "t",
+    code: "KeyT",
+    metaKey: true,
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+  });
+  input.dispatchEvent(event);
+  requestAnimationFrame(() => apply(state));
+}
 
-  const overlay = document.createElement("div");
-  overlay.setAttribute(SPLIT_OVERLAY_ATTR, "root");
+function toggleLivePopout(state) {
+  if (state.popoutPanel) {
+    closeLivePopout(state);
+    return;
+  }
+  openLivePopout(state);
+}
+
+function openLivePopout(state) {
+  const root = state.activeRoot || findTerminalRoot();
+  const panel = root?.querySelector("[role='tabpanel']");
+  if (!(panel instanceof HTMLElement)) {
+    state.api.log.warn("[better-terminal] no live terminal panel to pop out");
+    return;
+  }
+  closeLivePopout(state);
+  panel.setAttribute(POPOUT_ATTR, "panel");
+
   const header = document.createElement("div");
-  header.setAttribute(SPLIT_OVERLAY_ATTR, "header");
+  header.setAttribute(POPOUT_ATTR, "header");
   const label = document.createElement("div");
-  label.textContent = `${title} split snapshot`;
+  label.textContent = activeTabTitle(state);
   const close = document.createElement("button");
   close.type = "button";
-  close.textContent = "Close";
-  close.setAttribute(SPLIT_OVERLAY_ATTR, "close");
-  close.addEventListener("click", () => closeSplitOverlay(state));
+  close.textContent = "Restore";
+  close.setAttribute(POPOUT_ATTR, "close");
+  close.addEventListener("click", () => closeLivePopout(state));
   header.append(label, close);
+  panel.prepend(header);
 
-  const body = document.createElement("div");
-  body.setAttribute(SPLIT_OVERLAY_ATTR, "body");
-  const left = document.createElement("pre");
-  left.setAttribute(SPLIT_OVERLAY_ATTR, "pane");
-  left.textContent = text;
-  const right = document.createElement("pre");
-  right.setAttribute(SPLIT_OVERLAY_ATTR, "pane");
-  right.textContent = text;
-  body.append(left, right);
-  overlay.append(header, body);
-  document.body.appendChild(overlay);
-  state.splitOverlay = overlay;
+  state.popoutPanel = panel;
+  state.popoutHeader = header;
+  panel.querySelector("textarea[aria-label='Terminal input'], .xterm-helper-textarea")?.focus();
 }
 
-function closeSplitOverlay(state) {
-  state.splitOverlay?.remove();
-  state.splitOverlay = null;
-}
-
-async function popOutTerminal(state) {
-  const root = state.activeRoot || findTerminalRoot();
-  const pane = root ? findActiveTerminalPane(root) : null;
-  if (!pane) {
-    state.api.log.warn("[better-terminal] no terminal pane to pop out");
-    return;
-  }
-  const payload = {
-    type: "popout",
-    title: activeTabTitle(state),
-    text: terminalText(pane) || "No terminal output yet.",
-  };
-  try {
-    const result = await state.api.ipc.invoke(IPC_REQUEST, payload);
-    if (!result?.ok) {
-      state.api.log.warn("[better-terminal] popout failed", result?.error || "unknown error");
-    }
-  } catch (error) {
-    state.api.log.warn("[better-terminal] popout failed", String(error?.stack || error));
-  }
+function closeLivePopout(state) {
+  state.popoutHeader?.remove();
+  state.popoutHeader = null;
+  state.popoutPanel?.removeAttribute(POPOUT_ATTR);
+  state.popoutPanel = null;
 }
 
 function setActiveTabTitle(state) {
@@ -501,13 +422,13 @@ function findTerminalTabs(root) {
   return Array.from(root.querySelectorAll("button, [role='tab'], [role='button']"))
     .filter((node) => node instanceof HTMLElement)
     .filter(isTerminalTabCandidate)
-    .slice(0, 24);
+    .slice(0, 48);
 }
 
 function isTerminalTabCandidate(node) {
   const text = compactText(node.textContent || node.getAttribute("aria-label") || node.getAttribute("title") || "");
   if (!text) return false;
-  if (/\b(new terminal|close|split|pop out|autoscroll|toggle terminal)\b/i.test(text)) return false;
+  if (/\b(new terminal|close|split|pop out|autoscroll|toggle terminal|restore terminal)\b/i.test(text)) return false;
   const rect = node.getBoundingClientRect();
   if (rect.width < 20 || rect.height < 12 || rect.height > 64) return false;
   const nearTerminal = Boolean(node.closest("[role='tablist']")) || /\bterminal\b/i.test(text) || /\$\s*$|%$|zsh|bash|node|npm|pnpm|echo/i.test(text);
@@ -532,28 +453,6 @@ function activeTabTitle(state) {
 function terminalTabKey(tab, index) {
   const text = compactText(tab.dataset[camel(ORIGINAL_TEXT_ATTR)] || tab.textContent || tab.getAttribute("aria-label") || "");
   return `${index}:${text || "terminal"}`;
-}
-
-function findActiveTerminalPane(root) {
-  const seeds = Array.from(root.querySelectorAll(".xterm, .xterm-screen, .xterm-viewport"));
-  const panes = [];
-  for (const seed of seeds) {
-    const pane = nearestPane(seed, root);
-    if (pane && !panes.includes(pane)) panes.push(pane);
-  }
-  return panes.find(isVisibleElement) || panes[0] || root;
-}
-
-function nearestPane(seed, root) {
-  let node = seed instanceof HTMLElement ? seed : seed.parentElement;
-  let best = null;
-  while (node && node !== root.parentElement && node !== document.body) {
-    const rect = node.getBoundingClientRect();
-    if (rect.width > 220 && rect.height > 90) best = node;
-    if (node === root) break;
-    node = node.parentElement;
-  }
-  return best;
 }
 
 function applyAutoscrollLock(state, root) {
@@ -599,7 +498,7 @@ function registerSettingsPage(state) {
   state.pageHandle = state.api.settings.registerPage({
     id: "main",
     title: "Better Terminal",
-    description: "Adds a terminal-tab context menu for split snapshots, pop-outs, titles, and autoscroll.",
+    description: "Adds a terminal-tab context menu for live terminal actions, titles, and autoscroll.",
     iconSvg:
       '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" class="icon-sm inline-block align-middle" aria-hidden="true">' +
       '<rect x="3" y="4" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/>' +
@@ -689,35 +588,6 @@ function nativeSwitch(label, initial, onChange) {
   return button;
 }
 
-function popoutDataUrl(title, text) {
-  const html = `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${escapeHtml(title)}</title>
-  <style>
-    :root { color-scheme: dark light; }
-    body { margin: 0; background: #101010; color: #f4f4f4; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-    header { position: sticky; top: 0; padding: 8px 10px; background: #181818; border-bottom: 1px solid #333; font: 600 12px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    pre { box-sizing: border-box; margin: 0; min-height: calc(100vh - 34px); padding: 10px; white-space: pre-wrap; word-break: break-word; }
-  </style>
-</head>
-<body>
-  <header>${escapeHtml(title)} · snapshot</header>
-  <pre>${escapeHtml(text)}</pre>
-</body>
-</html>`;
-  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-}
-
-function terminalText(root) {
-  const rows = Array.from(root.querySelectorAll(".xterm-rows div, .xterm-screen div, [class*='terminal'] div"))
-    .map((node) => compactLine(node.textContent || ""))
-    .filter(Boolean);
-  if (rows.length) return rows.slice(-500).join("\n");
-  return compactText(root.textContent || "");
-}
-
 function setElementLabel(el, label) {
   const textNode = Array.from(el.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
   if (textNode) {
@@ -745,28 +615,8 @@ function el(tag, className) {
   return node;
 }
 
-function isVisibleElement(node) {
-  const rect = node.getBoundingClientRect();
-  const style = window.getComputedStyle(node);
-  return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
-}
-
 function compactText(text) {
   return String(text || "").replace(/\s+/g, " ").trim();
-}
-
-function compactLine(text) {
-  return String(text || "").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").trimEnd();
-}
-
-function escapeHtml(text) {
-  return String(text).replace(/[&<>"']/g, (char) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  }[char]));
 }
 
 function camel(attr) {

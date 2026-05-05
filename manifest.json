@@ -3,7 +3,7 @@
   "name": "Better Terminal",
   "version": "0.1.0",
   "githubRepo": "b-nnett/codex-plusplus-better-terminal",
-  "description": "Adds a terminal-tab context menu for live terminal actions, custom tab titles, and an autoscroll lock.",
+  "description": "Adds terminal-tab context actions for native popouts, split terminals, custom tab titles, and autoscroll lock.",
   "author": {
     "name": "bennett",
     "url": "https://github.com/b-nnett"
@@ -14,7 +14,7 @@
     "ui",
     "productivity"
   ],
-  "scope": "renderer",
+  "scope": "both",
   "main": "index.js",
   "permissions": [
     "settings"

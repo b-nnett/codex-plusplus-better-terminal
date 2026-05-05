@@ -20,6 +20,7 @@ const SPLIT_TAB_ATTR = "data-codexpp-better-terminal-split-tab";
 const SPLIT_ORIGINAL_TEXT_ATTR = "data-codexpp-better-terminal-split-original-text";
 const RUNNING_TERMINAL_ATTR = "data-codexpp-better-terminal-running";
 const FINISHED_TERMINAL_ATTR = "data-codexpp-better-terminal-finished";
+const FROZEN_TERMINAL_ATTR = "data-codexpp-better-terminal-frozen";
 const TERMINAL_WINDOW_ATTR = "data-codexpp-better-terminal-window";
 const TERMINAL_MANAGER_SNAPSHOT_ATTR = "data-codexpp-better-terminal-manager-snapshot";
 const SPLIT_MODE_KEY = "codexpp:better-terminal:split-mode";
@@ -29,8 +30,12 @@ const MAIN_STATE_KEY = "__codexppBetterTerminalMainState";
 const RAW_OPEN_CHANNEL = "codexpp:co.bennett.better-terminal:open-terminal-window-from-sender";
 const TERMINAL_FOCUS_CHANNEL = "terminal-focus-state";
 const TERMINAL_CLEAR_SHORTCUT_CHANNEL = "terminal-clear-shortcut";
+const TERMINAL_MEMORY_WATCHDOG_CHANNEL = "terminal-memory-watchdog";
 const SCROLL_STICKINESS_PX = 8;
 const MAX_SPLIT_SESSIONS = 6;
+const DEFAULT_MEMORY_WATCHDOG_ENABLED = true;
+const DEFAULT_MEMORY_WATCHDOG_THRESHOLD_PERCENT = 75;
+const MEMORY_WATCHDOG_INTERVAL_MS = 5000;
 const FILLED_TERMINAL_ICON_MARK = "data-codexpp-better-terminal-filled-icon";
 const TERMINAL_ICON_ORIGINAL_ATTR = "data-codexpp-better-terminal-icon-original";
 const RUNNING_TERMINAL_BADGE_ATTR = "data-codexpp-better-terminal-running-badge";
@@ -61,6 +66,7 @@ function startMain(self, api) {
   ensureRawOpenHandler(api, mainState);
   ensureFocusedOpenHandler(api, mainState);
   ensureTerminalShortcutHandler(api, mainState);
+  ensureTerminalMemoryWatchdog(api, mainState);
   globalThis[MAIN_STATE_KEY] = mainState;
 
   if (mainState.registered) {
@@ -174,6 +180,236 @@ function clearFocusedTerminalInWebContents(webContents, api) {
   ).catch((error) => {
     api.log.warn("[better-terminal] failed to clear terminal from main", String(error));
   });
+}
+
+function ensureTerminalMemoryWatchdog(api, mainState) {
+  mainState.memoryWatchdogSettings ||= {
+    enabled: mainReadBool(api, "memory-watchdog-enabled", DEFAULT_MEMORY_WATCHDOG_ENABLED),
+    thresholdPercent: mainReadNumber(api, "memory-watchdog-threshold-percent", DEFAULT_MEMORY_WATCHDOG_THRESHOLD_PERCENT),
+  };
+  mainState.memoryWatchdogFrozen ||= new Map();
+
+  if (!mainState.memoryWatchdogHandlerRegistered) {
+    try {
+      api.ipc.handle?.(TERMINAL_MEMORY_WATCHDOG_CHANNEL, async (payload = {}) => {
+        const action = typeof payload.action === "string" ? payload.action : "status";
+        if (action === "settings") {
+          updateMemoryWatchdogSettings(api, mainState, payload);
+        } else if (action === "freeze") {
+          const usage = terminalUsageForSession(String(payload.sessionId || ""));
+          if (usage) freezeTerminalProcessTree(api, mainState, usage, "manual");
+        } else if (action === "resume") {
+          resumeFrozenTerminal(api, mainState, String(payload.sessionId || ""));
+        } else if (action === "kill") {
+          killTerminalProcessTree(api, mainState, String(payload.sessionId || ""));
+        }
+        return memoryWatchdogStatus(mainState);
+      });
+    } catch (error) {
+      api.log.warn("[better-terminal] memory watchdog handler already exists", String(error));
+    }
+    mainState.memoryWatchdogHandlerRegistered = true;
+  }
+
+  if (mainState.memoryWatchdogTimer) return;
+  mainState.memoryWatchdogTimer = setInterval(() => {
+    sampleTerminalMemoryWatchdog(api, mainState);
+  }, MEMORY_WATCHDOG_INTERVAL_MS);
+  mainState.memoryWatchdogTimer.unref?.();
+  sampleTerminalMemoryWatchdog(api, mainState);
+}
+
+function mainReadBool(api, key, fallback) {
+  try {
+    const value = api.storage?.get?.(key, fallback);
+    return typeof value === "boolean" ? value : Boolean(value ?? fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+function mainReadNumber(api, key, fallback) {
+  try {
+    const value = Number(api.storage?.get?.(key, fallback));
+    return Number.isFinite(value) ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function updateMemoryWatchdogSettings(api, mainState, payload) {
+  const enabled = typeof payload.enabled === "boolean" ? payload.enabled : mainState.memoryWatchdogSettings.enabled;
+  const thresholdPercent = clampMemoryThreshold(payload.thresholdPercent ?? mainState.memoryWatchdogSettings.thresholdPercent);
+  mainState.memoryWatchdogSettings = { enabled, thresholdPercent };
+  try {
+    api.storage?.set?.("memory-watchdog-enabled", enabled);
+    api.storage?.set?.("memory-watchdog-threshold-percent", thresholdPercent);
+  } catch {}
+}
+
+function sampleTerminalMemoryWatchdog(api, mainState) {
+  const settings = mainState.memoryWatchdogSettings || {};
+  if (!settings.enabled) return;
+  const thresholdBytes = Math.floor(totalSystemMemoryBytes() * clampMemoryThreshold(settings.thresholdPercent) / 100);
+  if (!thresholdBytes) return;
+  for (const usage of terminalProcessUsages()) {
+    if (!usage.sessionId || !usage.pid) continue;
+    if (usage.rssBytes >= thresholdBytes && !mainState.memoryWatchdogFrozen.has(usage.sessionId)) {
+      freezeTerminalProcessTree(api, mainState, { ...usage, thresholdBytes }, "threshold");
+    }
+  }
+}
+
+function memoryWatchdogStatus(mainState) {
+  const settings = mainState.memoryWatchdogSettings || {};
+  return {
+    enabled: Boolean(settings.enabled),
+    thresholdPercent: clampMemoryThreshold(settings.thresholdPercent),
+    thresholdBytes: Math.floor(totalSystemMemoryBytes() * clampMemoryThreshold(settings.thresholdPercent) / 100),
+    frozen: Array.from((mainState.memoryWatchdogFrozen || new Map()).values()),
+    sessions: terminalProcessUsages(),
+  };
+}
+
+function terminalProcessUsages() {
+  const table = processTable();
+  return terminalProcessSessions().map((session) => {
+    const pid = terminalSessionPid(session);
+    const tree = pid ? processTreeUsage(table, pid) : { pids: [], rssBytes: 0 };
+    return {
+      sessionId: String(session?.id || session?.sessionId || ""),
+      pid,
+      pids: tree.pids,
+      rssBytes: tree.rssBytes,
+      cwd: typeof session?.cwd === "string" ? session.cwd : "",
+      shell: typeof session?.shell === "string" ? session.shell : "",
+      title: typeof session?.title === "string" ? session.title : "",
+    };
+  }).filter((usage) => usage.sessionId);
+}
+
+function terminalUsageForSession(sessionId) {
+  return terminalProcessUsages().find((usage) => usage.sessionId === sessionId) || null;
+}
+
+function terminalProcessSessions() {
+  const manager = globalThis.__codexppTerminalProcessManager;
+  const sessions = manager?.sessions;
+  if (!(sessions instanceof Map)) return [];
+  return Array.from(sessions.values());
+}
+
+function terminalSessionPid(session) {
+  const direct = Number(session?.backend?.pty?.pid);
+  if (Number.isInteger(direct) && direct > 0) return direct;
+  return findPidInObject(session?.backend, new Set());
+}
+
+function findPidInObject(value, seen) {
+  if (!value || typeof value !== "object" || seen.has(value)) return null;
+  seen.add(value);
+  const pid = Number(value.pid);
+  if (Number.isInteger(pid) && pid > 0) return pid;
+  for (const next of Object.values(value)) {
+    const found = findPidInObject(next, seen);
+    if (found) return found;
+  }
+  return null;
+}
+
+function processTable() {
+  try {
+    const { execFileSync } = require("node:child_process");
+    const output = execFileSync("ps", ["-axo", "pid=,ppid=,rss="], {
+      encoding: "utf8",
+      timeout: 1500,
+      maxBuffer: 1024 * 1024 * 8,
+    });
+    return output.split(/\r?\n/).map((line) => {
+      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)/);
+      if (!match) return null;
+      return { pid: Number(match[1]), ppid: Number(match[2]), rssBytes: Number(match[3]) * 1024 };
+    }).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function processTreeUsage(table, rootPid) {
+  const children = new Map();
+  const byPid = new Map();
+  for (const row of table) {
+    byPid.set(row.pid, row);
+    if (!children.has(row.ppid)) children.set(row.ppid, []);
+    children.get(row.ppid).push(row.pid);
+  }
+  const pids = [];
+  const queue = [rootPid];
+  const seen = new Set();
+  let rssBytes = 0;
+  while (queue.length > 0) {
+    const pid = queue.shift();
+    if (!pid || seen.has(pid)) continue;
+    seen.add(pid);
+    pids.push(pid);
+    rssBytes += byPid.get(pid)?.rssBytes || 0;
+    queue.push(...(children.get(pid) || []));
+  }
+  return { pids, rssBytes };
+}
+
+function freezeTerminalProcessTree(api, mainState, usage, reason) {
+  const pids = Array.isArray(usage.pids) && usage.pids.length ? usage.pids : [usage.pid].filter(Boolean);
+  for (const pid of pids.slice().reverse()) sendSignal(pid, "SIGSTOP");
+  const record = {
+    sessionId: usage.sessionId,
+    pid: usage.pid,
+    pids,
+    rssBytes: usage.rssBytes || 0,
+    thresholdBytes: usage.thresholdBytes || memoryWatchdogStatus(mainState).thresholdBytes,
+    reason,
+    frozenAt: Date.now(),
+  };
+  mainState.memoryWatchdogFrozen.set(usage.sessionId, record);
+  api.log.warn("[better-terminal] froze terminal process tree for excessive memory", JSON.stringify(record));
+}
+
+function resumeFrozenTerminal(api, mainState, sessionId) {
+  const record = mainState.memoryWatchdogFrozen.get(sessionId);
+  if (!record) return;
+  for (const pid of record.pids || []) sendSignal(pid, "SIGCONT");
+  mainState.memoryWatchdogFrozen.delete(sessionId);
+  api.log.info("[better-terminal] resumed frozen terminal process tree", sessionId);
+}
+
+function killTerminalProcessTree(api, mainState, sessionId) {
+  const record = mainState.memoryWatchdogFrozen.get(sessionId);
+  const usage = record || terminalUsageForSession(sessionId);
+  if (!usage) return;
+  const pids = Array.isArray(usage.pids) && usage.pids.length ? usage.pids : [usage.pid].filter(Boolean);
+  for (const pid of pids.slice().reverse()) sendSignal(pid, "SIGTERM");
+  mainState.memoryWatchdogFrozen.delete(sessionId);
+  api.log.warn("[better-terminal] killed terminal process tree", sessionId);
+}
+
+function sendSignal(pid, signal) {
+  try {
+    process.kill(pid, signal);
+  } catch {}
+}
+
+function totalSystemMemoryBytes() {
+  try {
+    return require("node:os").totalmem();
+  } catch {
+    return 0;
+  }
+}
+
+function clampMemoryThreshold(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return DEFAULT_MEMORY_WATCHDOG_THRESHOLD_PERCENT;
+  return Math.max(1, Math.min(95, Math.round(number)));
 }
 
 function ensureFocusedOpenHandler(api, mainState) {
@@ -305,6 +541,10 @@ function startRenderer(self, api) {
     disposed: false,
     contextMenuEnabled: readBool(api, "context-menu-enabled", true),
     autoscrollLocked: readBool(api, "autoscroll-locked", false),
+    memoryWatchdogEnabled: readBool(api, "memory-watchdog-enabled", DEFAULT_MEMORY_WATCHDOG_ENABLED),
+    memoryWatchdogThresholdPercent: readNumber(api, "memory-watchdog-threshold-percent", DEFAULT_MEMORY_WATCHDOG_THRESHOLD_PERCENT),
+    memoryWatchdogStatus: null,
+    memoryWatchdogTimer: null,
     titleAliases: readJson(api, "title-aliases", {}),
     defaultTitles: readJson(api, "default-titles", {}),
     observer: null,
@@ -441,6 +681,9 @@ function startRenderer(self, api) {
   state.observer = new MutationObserver(() => scheduleApply(state));
   state.observer.observe(document.documentElement, { childList: true, subtree: true });
   state.interval = window.setInterval(() => apply(state), 750);
+  syncMemoryWatchdogSettingsToMain(state);
+  refreshMemoryWatchdogStatus(state);
+  state.memoryWatchdogTimer = window.setInterval(() => refreshMemoryWatchdogStatus(state), MEMORY_WATCHDOG_INTERVAL_MS);
   apply(state);
   api.log.info("[better-terminal] renderer active");
 }
@@ -450,6 +693,7 @@ function stopRenderer(state) {
   state.disposed = true;
   state.observer?.disconnect();
   if (state.interval) window.clearInterval(state.interval);
+  if (state.memoryWatchdogTimer) window.clearInterval(state.memoryWatchdogTimer);
   if (state.terminalWindowTimer) window.clearInterval(state.terminalWindowTimer);
   if (state.terminalFocusTimer) window.clearTimeout(state.terminalFocusTimer);
   document.removeEventListener("contextmenu", state.onContextMenu, true);
@@ -678,6 +922,10 @@ function installStyles() {
       opacity: 0.92;
     }
 
+    [data-tab-id^="terminal:"][${FROZEN_TERMINAL_ATTR}="true"] {
+      box-shadow: inset 0 0 0 1px var(--color-token-charts-blue, #1f8fff) !important;
+    }
+
     [${RUNNING_TERMINAL_BADGE_ATTR}="true"] {
       position: relative !important;
       display: inline-flex !important;
@@ -760,6 +1008,7 @@ function openContextMenu(state, x, y, options = {}) {
   const isPaneMenu = options.source === "pane";
   const canAddSplit = !isSplitActive || splitPair.sessions.length < MAX_SPLIT_SESSIONS;
   const canMoveOut = Boolean(isSplitActive && activeSession?.sessionId && splitPair.sessions.includes(activeSession.sessionId));
+  const isFrozen = Boolean(activeSession?.sessionId && frozenTerminalSessionIds(state).has(activeSession.sessionId));
   menu.append(
     ...[
     isPaneMenu ? menuItem("Cut", () => runEditCommand("cut")) : null,
@@ -773,6 +1022,9 @@ function openContextMenu(state, x, y, options = {}) {
     canMoveOut ? menuItem("Move to new tab", () => moveTerminalToNewTab(state)) : null,
     menuItem("Pop out terminal window", () => openTerminalPopoutWindow(state)),
     menuItem("Rename title", () => setActiveTabTitle(state)),
+    activeSession?.sessionId && !isFrozen ? menuItem("Freeze terminal process", () => runMemoryWatchdogAction(state, "freeze", activeSession.sessionId)) : null,
+    activeSession?.sessionId && isFrozen ? menuItem("Resume terminal process", () => runMemoryWatchdogAction(state, "resume", activeSession.sessionId)) : null,
+    activeSession?.sessionId ? menuItem("Kill terminal process", () => runMemoryWatchdogAction(state, "kill", activeSession.sessionId)) : null,
     activeSession?.sessionId ? menuItem("Kill terminal", () => killTerminal(state)) : null,
     separator(),
     menuItem(state.autoscrollLocked ? "Enable autoscroll" : "Disable autoscroll", () => {
@@ -2016,6 +2268,7 @@ function applyRunningTerminalIcons(state, root) {
   state.runningSessionIds = runningSessions;
   const finishedSessions = state.finishedSessionIds instanceof Set ? state.finishedSessionIds : new Set();
   state.finishedSessionIds = finishedSessions;
+  const frozenSessions = frozenTerminalSessionIds(state);
   const previouslyRunning = new Set(runningSessions);
   const knownSessions = new Set();
 
@@ -2070,13 +2323,23 @@ function applyRunningTerminalIcons(state, root) {
   root.querySelectorAll(`[${FINISHED_TERMINAL_ATTR}]`).forEach((node) => {
     if (node instanceof HTMLElement) node.removeAttribute(FINISHED_TERMINAL_ATTR);
   });
+  root.querySelectorAll(`[${FROZEN_TERMINAL_ATTR}]`).forEach((node) => {
+    if (node instanceof HTMLElement) node.removeAttribute(FROZEN_TERMINAL_ATTR);
+  });
   root.querySelectorAll(`[${RUNNING_TERMINAL_BADGE_ATTR}="true"]`).forEach((node) => {
     if (node instanceof HTMLElement) node.removeAttribute(RUNNING_TERMINAL_BADGE_ATTR);
   });
   root.querySelectorAll(`svg[${FILLED_TERMINAL_ICON_MARK}="true"]`).forEach((svg) => {
     const tab = svg.closest("[data-tab-id^='terminal:']");
     const session = terminalSessionFromNode(state, tab);
-    if (!session?.sessionId || (!runningSessions.has(session.sessionId) && !finishedSessions.has(session.sessionId))) {
+    if (
+      !session?.sessionId ||
+      (
+        !runningSessions.has(session.sessionId) &&
+        !finishedSessions.has(session.sessionId) &&
+        !frozenSessions.has(session.sessionId)
+      )
+    ) {
       restoreTerminalIcon(svg);
     }
   });
@@ -2084,6 +2347,7 @@ function applyRunningTerminalIcons(state, root) {
   const splitPair = currentSplitPairForRoot(state, root);
   const splitIsRunning = splitPair?.sessions?.some((sessionId) => runningSessions.has(sessionId));
   const splitIsFinished = !splitIsRunning && splitPair?.sessions?.some((sessionId) => finishedSessions.has(sessionId));
+  const splitIsFrozen = splitPair?.sessions?.some((sessionId) => frozenSessions.has(sessionId));
   if (splitIsRunning) {
     root.querySelectorAll(`[data-tab-id^="terminal:"][${SPLIT_TAB_ATTR}="primary"]`).forEach((node) => {
       if (!(node instanceof HTMLElement)) return;
@@ -2096,6 +2360,13 @@ function applyRunningTerminalIcons(state, root) {
       node.setAttribute(FINISHED_TERMINAL_ATTR, "true");
       applyFilledTerminalIcon(node);
       applyRunningTerminalBadge(node);
+    });
+  }
+  if (splitIsFrozen) {
+    root.querySelectorAll(`[data-tab-id^="terminal:"][${SPLIT_TAB_ATTR}="primary"]`).forEach((node) => {
+      if (!(node instanceof HTMLElement)) return;
+      node.setAttribute(FROZEN_TERMINAL_ATTR, "true");
+      applyFilledTerminalIcon(node);
     });
   }
   for (const sessionId of runningSessions) {
@@ -2111,6 +2382,17 @@ function applyRunningTerminalIcons(state, root) {
       applyRunningTerminalBadge(node);
     });
   }
+  for (const sessionId of frozenSessions) {
+    terminalTabElementsForSession(root, sessionId).forEach((node) => {
+      node.setAttribute(FROZEN_TERMINAL_ATTR, "true");
+      applyFilledTerminalIcon(node);
+    });
+  }
+}
+
+function frozenTerminalSessionIds(state) {
+  const frozen = Array.isArray(state.memoryWatchdogStatus?.frozen) ? state.memoryWatchdogStatus.frozen : [];
+  return new Set(frozen.map((entry) => String(entry?.sessionId || "")).filter(Boolean));
 }
 
 function terminalPanelAppearsBusy(panel) {
@@ -2767,6 +3049,24 @@ function settingsSection(state) {
         apply(state);
       }),
     ),
+    settingsRow(
+      "Terminal memory watchdog",
+      "Freeze terminal process trees that exceed the configured system-memory limit.",
+      nativeSwitch("Enable terminal memory watchdog", state.memoryWatchdogEnabled, (next) => {
+        state.memoryWatchdogEnabled = next;
+        state.api.storage.set("memory-watchdog-enabled", next);
+        syncMemoryWatchdogSettingsToMain(state);
+      }),
+    ),
+    settingsRow(
+      "Freeze threshold",
+      "Percentage of system RAM a terminal process tree can use before it is stopped.",
+      nativeNumberInput("Terminal memory freeze threshold", state.memoryWatchdogThresholdPercent, (next) => {
+        state.memoryWatchdogThresholdPercent = clampMemoryThreshold(next);
+        state.api.storage.set("memory-watchdog-threshold-percent", state.memoryWatchdogThresholdPercent);
+        syncMemoryWatchdogSettingsToMain(state);
+      }),
+    ),
   );
   section.appendChild(card);
   return section;
@@ -2822,6 +3122,56 @@ function nativeSwitch(label, initial, onChange) {
   return button;
 }
 
+function nativeNumberInput(label, initial, onChange) {
+  const wrapper = el("div", "flex items-center gap-2");
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = "1";
+  input.max = "95";
+  input.step = "1";
+  input.value = String(clampMemoryThreshold(initial));
+  input.setAttribute("aria-label", label);
+  input.className = "w-20 rounded-xl border border-token-border bg-token-main-surface-primary px-3 py-2 text-right text-sm text-token-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-token-focus-border";
+  const suffix = el("span", "text-token-text-secondary text-sm");
+  suffix.textContent = "%";
+  input.addEventListener("change", () => {
+    input.value = String(clampMemoryThreshold(input.value));
+    onChange(Number(input.value));
+  });
+  wrapper.append(input, suffix);
+  return wrapper;
+}
+
+function syncMemoryWatchdogSettingsToMain(state) {
+  state.api.ipc.invoke?.(TERMINAL_MEMORY_WATCHDOG_CHANNEL, {
+    action: "settings",
+    enabled: Boolean(state.memoryWatchdogEnabled),
+    thresholdPercent: clampMemoryThreshold(state.memoryWatchdogThresholdPercent),
+  }).then((status) => {
+    state.memoryWatchdogStatus = status || null;
+    apply(state);
+  }).catch((error) => {
+    state.api.log.debug("[better-terminal] memory watchdog settings sync failed", String(error));
+  });
+}
+
+function refreshMemoryWatchdogStatus(state) {
+  state.api.ipc.invoke?.(TERMINAL_MEMORY_WATCHDOG_CHANNEL, { action: "status" }).then((status) => {
+    state.memoryWatchdogStatus = status || null;
+    apply(state);
+  }).catch(() => {});
+}
+
+function runMemoryWatchdogAction(state, action, sessionId) {
+  if (!sessionId) return;
+  state.api.ipc.invoke?.(TERMINAL_MEMORY_WATCHDOG_CHANNEL, { action, sessionId }).then((status) => {
+    state.memoryWatchdogStatus = status || null;
+    apply(state);
+  }).catch((error) => {
+    state.api.log.warn("[better-terminal] terminal memory watchdog action failed", String(error));
+  });
+}
+
 function setElementLabel(el, label) {
   const textNode = Array.from(el.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
   if (textNode) {
@@ -2836,6 +3186,11 @@ function setElementLabel(el, label) {
 
 function readBool(api, key, fallback) {
   return Boolean(api.storage.get(key, fallback));
+}
+
+function readNumber(api, key, fallback) {
+  const value = Number(api.storage.get(key, fallback));
+  return Number.isFinite(value) ? value : fallback;
 }
 
 function readJson(api, key, fallback) {

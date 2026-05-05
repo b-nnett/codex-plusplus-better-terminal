@@ -244,6 +244,9 @@ test("terminal pane context menu exposes pane actions", () => {
   assert.match(source, /Add split view to left/);
   assert.match(source, /Add split view to right/);
   assert.match(source, /Move to new tab/);
+  assert.match(source, /Freeze terminal process/);
+  assert.match(source, /Resume terminal process/);
+  assert.match(source, /Kill terminal process/);
   assert.match(source, /Kill terminal/);
   assert.match(source, /runEditCommand\("cut"\)/);
   assert.match(source, /runEditCommand\("copy"\)/);
@@ -262,6 +265,25 @@ test("settings switches match Codex appearance toggles", () => {
   assert.match(source, /knob\.dataset\.state = button\.dataset\.state/);
   assert.match(source, /data-\[state=checked\]:translate-x-\[14px\]/);
   assert.match(source, /data-\[state=unchecked\]:translate-x-\[2px\]/);
+});
+
+test("terminal memory watchdog can freeze runaway terminal process trees", () => {
+  assert.match(source, /TERMINAL_MEMORY_WATCHDOG_CHANNEL/);
+  assert.match(source, /DEFAULT_MEMORY_WATCHDOG_THRESHOLD_PERCENT = 75/);
+  assert.match(source, /ensureTerminalMemoryWatchdog/);
+  assert.match(source, /__codexppTerminalProcessManager/);
+  assert.match(source, /terminalSessionPid/);
+  assert.match(source, /processTreeUsage/);
+  assert.match(source, /freezeTerminalProcessTree/);
+  assert.match(source, /SIGSTOP/);
+  assert.match(source, /SIGCONT/);
+  assert.match(source, /memory-watchdog-enabled/);
+  assert.match(source, /memory-watchdog-threshold-percent/);
+  assert.match(source, /Terminal memory watchdog/);
+  assert.match(source, /Freeze threshold/);
+  assert.match(source, /nativeNumberInput/);
+  assert.match(source, /FROZEN_TERMINAL_ATTR/);
+  assert.match(source, /frozenTerminalSessionIds/);
 });
 
 test("terminal split tabs use compact grouped presentation and running icon", () => {

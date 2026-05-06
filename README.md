@@ -1,13 +1,38 @@
 # Better Terminal
 
-Codex++ tweak for improving Codex terminal panels.
+![Better Terminal screenshot](assets/better-terminal.webp)
+
+Better Terminal is a [Codex++](https://github.com/b-nnett/codex-plusplus) tweak that makes Codex terminal workspaces feel closer to a native terminal app while keeping Codex's own terminal sessions live.
 
 ## Features
 
-- New terminal tab: right-click a terminal tab and choose "Open new terminal tab". This uses Codex's own live terminal shortcut path.
-- Split terminal right: right-click a terminal tab and choose "Split terminal right". This opens a new live Codex terminal session and asks the Codex++ renderer patch to mount the two terminal sessions side by side.
-- Pop out terminal window: right-click a terminal tab and choose "Pop out terminal window". This opens a native Codex mini-window for the current chat and expands the terminal to fill it.
-- Rename title: right-click a terminal tab and choose "Rename title" to assign a persistent local alias in a Codex-style rename dialog.
-- Disable autoscroll: right-click a terminal tab and choose "Disable autoscroll", or set it as the default in Settings.
+- Split terminal panes from the tab context menu, `Cmd+D`, or by dragging a terminal tab into the terminal area.
+- Keep up to six live panes grouped in one tab, with resizeable dividers and pane-aware `Cmd+W`.
+- Pop a terminal into a Codex mini-window with matching terminal chrome, always-on-top support, and return-to-tab controls.
+- Rename terminal tabs with a Codex-style dialog and persistent local titles.
+- Switch focused terminal tabs with `Cmd+1` through `Cmd+9`, and rename with `Cmd+Option+R`.
+- Clear the focused terminal with `Cmd+K`.
+- Toggle autoscroll per terminal pane or set the default from Better Terminal settings.
+- Show running and finished-process states in terminal tabs.
+- Pause runaway terminal process trees when they exceed the configured memory threshold, with a system alert from the affected window.
 
-The split-view command depends on the Codex++ terminal renderer patch included in the current `0.1.5` branch.
+## Install
+
+Clone or copy this folder into your Codex++ tweaks directory:
+
+```sh
+~/Library/Application Support/codex-plusplus/tweaks/co.bennett.better-terminal
+```
+
+Then restart Codex or reload Codex++ tweaks.
+
+## Release
+
+Version `1.0.0` is the first release-ready build of Better Terminal. It includes split panes, terminal popouts, keyboard shortcuts, tab renaming, autoscroll controls, and memory watchdog protection.
+
+## Development
+
+```sh
+npm test
+node --check index.js
+```

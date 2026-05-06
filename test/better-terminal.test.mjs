@@ -19,6 +19,10 @@ test("implements requested feature entry points", () => {
   assert.match(source, /openNewTerminalTab/);
   assert.match(source, /focusNewestTerminalTab/);
   assert.match(source, /openTerminalPopoutWindow/);
+  assert.match(source, /fallbackTerminalSessionIdAfterPopout/);
+  assert.match(source, /activateTerminalSessionAfterPopout/);
+  assert.match(source, /sourceIsSplitPane/);
+  assert.match(source, /splitPair\?\.sessions\?\.includes\(sourceSessionId\)/);
   assert.match(source, /splitTerminalRight/);
   assert.match(source, /setActiveTabTitle/);
   assert.match(source, /openRenameDialog/);
@@ -54,15 +58,55 @@ test("terminal tab rename uses Codex-style dialog instead of prompt", () => {
 test("uses terminal tab context menu instead of dedicated toolbar buttons", () => {
   assert.match(source, /contextmenu/);
   assert.match(source, /findTerminalTabFromEvent/);
+  assert.match(source, /suppressTerminalTabSecondaryPress/);
+  assert.match(source, /event\.button !== 2/);
+  assert.match(source, /stopImmediatePropagation/);
   assert.doesNotMatch(source, /TOOLBAR_ATTR/);
   assert.doesNotMatch(source, /ensureToolbar/);
 });
 
 test("terminal actions stay live instead of using snapshots", () => {
   assert.match(source, /new KeyboardEvent\("keydown"/);
-  assert.match(source, /open-terminal-window/);
+  assert.match(source, /OPEN_TERMINAL_WINDOW_CHANNEL/);
+  assert.match(source, /open-terminal-window-v3/);
+  assert.match(source, /createTerminalPopoutWindow/);
+  assert.match(source, /openTerminalWindow/);
+  assert.match(source, /prepareTerminalPopoutPresentation/);
+  assert.match(source, /terminalWindowRoute/);
+  assert.match(source, /terminalWindowAppUrl/);
+  assert.match(source, /currentInitialRoute/);
+  assert.match(source, /const route = currentInitialRoute/);
+  assert.match(source, /!String\(conversationId\)\.startsWith\("home:"\)/);
+  assert.match(source, /codexppTerminalConversationId/);
+  assert.doesNotMatch(source, /throw new Error\\("Missing conversationId for terminal popout"\\)/);
+  assert.match(source, /loadURL/);
+  assert.match(source, /threadOverlayRoute/);
+  assert.match(source, /openTerminalOverlayViaMessageBridge/);
+  assert.match(source, /open-thread-overlay/);
+  assert.match(source, /TERMINAL_WINDOW_PENDING_KEY/);
+  assert.match(source, /activateTerminalWindowFromPendingMarker/);
+  assert.match(source, /activateTerminalWindowFromRoute/);
+  assert.match(source, /codexppTerminalWindow/);
+  assert.match(source, /data-codexpp-better-terminal-ready/);
+  assert.match(source, /sourceSessionId/);
+  assert.match(source, /isTerminalSessionPoppedOut/);
+  assert.match(source, /firstLocalTerminalSession/);
+  assert.match(source, /sessionConversations/);
+  assert.match(source, /fromTerminalManager/);
+  assert.match(source, /pageWorldVisibleConversationIdExpression/);
+  assert.match(source, /\\[role='main'\\]/);
+  assert.match(source, /TERMINAL_TOGGLE_SHORTCUT_CHANNEL/);
+  assert.match(source, /TERMINAL_TOGGLE_SHORTCUT_API_CHANNEL/);
+  assert.match(source, /sendTrustedTerminalToggle/);
+  assert.match(source, /invokeTerminalMenuToggle/);
+  assert.match(source, /chrome\.replaceChildren\(\)/);
+  assert.match(source, /always-on-top/);
+  assert.match(source, /sendInputEvent/);
+  assert.match(source, /requestTrustedTerminalToggle/);
+  assert.match(source, /requestSyntheticTerminalToggle/);
   assert.match(source, /conversationRoute/);
   assert.match(source, /\/local\//);
+  assert.match(source, /\/thread-overlay\//);
   assert.match(source, /codexpp:better-terminal:split-pair/);
   assert.doesNotMatch(source, /open-in-hotkey-window/);
   assert.doesNotMatch(source, /hotkey-window\/thread/);
@@ -107,9 +151,9 @@ test("split view is explicit pair state, not sticky global mode", () => {
   assert.match(source, /terminalTabElementsForSession/);
   assert.match(source, /clearSplitTabPresentation/);
   assert.match(source, /currentSplitPairForRoot/);
-  assert.match(source, /if \(availableSessions\.size === 0\) return pair/);
-  assert.match(source, /if \(sessions\.length < 2\) return pair/);
-  assert.match(source, /cleared stale split-pair state/);
+  assert.match(source, /preserveUnmountedUntil/);
+  assert.doesNotMatch(source, /cleared stale split-pair state with no live sessions/);
+  assert.match(source, /isSplitPairActiveForSession/);
   assert.match(source, /codexpp:better-terminal:split-change/);
   assert.match(source, /terminalTabMarker/);
   assert.match(source, /"primary"/);
@@ -169,7 +213,9 @@ test("terminal pane supports cmd or ctrl k clear shortcut", () => {
   assert.match(source, /scheduleTerminalFocusStateUpdate/);
   assert.match(source, /updateTerminalFocusState/);
   assert.match(source, /updateTerminalFocusState\(state\)/);
-  assert.match(source, /api\.ipc\.invoke\(TERMINAL_FOCUS_CHANNEL, \{ focused \}\)/);
+  assert.match(source, /api\.ipc\.invoke\(TERMINAL_FOCUS_CHANNEL, \{/);
+  assert.match(source, /splitActive/);
+  assert.match(source, /terminalWindowMode/);
   assert.match(source, /clearFocusedTerminal/);
   assert.match(source, /visibleTerminalSession/);
   assert.match(source, /window\.addEventListener\("keydown", state\.onKeyDown, true\)/);
@@ -182,12 +228,17 @@ test("terminal pane supports cmd or ctrl k clear shortcut", () => {
 test("cmd or ctrl w closes only the focused split pane", () => {
   assert.match(source, /terminalClosePaneShortcut/);
   assert.match(source, /terminalClosePaneShortcut\(event\) && closeFocusedSplitPane\(state, event\)/);
+  assert.match(source, /TERMINAL_CLOSE_PANE_SHORTCUT_CHANNEL/);
+  assert.match(source, /isTerminalClosePaneInput/);
+  assert.match(source, /closeSplitPaneSession/);
   assert.match(source, /focusedTerminalSession/);
   assert.match(source, /document\.activeElement/);
   assert.match(source, /:focus-within/);
   assert.match(source, /splitPair\.sessions\.includes\(session\.sessionId\)/);
   assert.match(source, /state\.activeSessionId = session\.sessionId/);
-  assert.match(source, /killTerminal\(state\)/);
+  assert.match(source, /triggerTerminalRerender\(state, nextActive \|\| session\.sessionId\)/);
+  assert.match(source, /window\.dispatchEvent\(new Event\("resize"\)\)/);
+  assert.match(source, /returnTerminalPopoutToTab/);
 });
 
 test("terminal tabs can be dragged into the terminal to create split view", () => {
@@ -232,9 +283,8 @@ test("split view reuses the active terminal as the first pane", () => {
 
 test("split view can grow to six terminal sessions", () => {
   assert.match(source, /MAX_SPLIT_SESSIONS = 6/);
-  assert.match(source, /existing\.sessions\.length < MAX_SPLIT_SESSIONS/);
-  assert.match(source, /fallbackSessionId/);
-  assert.match(source, /existing\.sessions\.includes\(existing\.anchor\)/);
+  assert.match(source, /activeExisting\.sessions\.length < MAX_SPLIT_SESSIONS/);
+  assert.match(source, /isSplitPairActiveForSession\(existing, active\)/);
   assert.match(source, /sessions\.splice\(side === "left" \? activeIndex : activeIndex \+ 1, 0, nextSessionId\)/);
   assert.match(source, /\.slice\(0, MAX_SPLIT_SESSIONS\)/);
 });
@@ -244,9 +294,6 @@ test("terminal pane context menu exposes pane actions", () => {
   assert.match(source, /Add split view to left/);
   assert.match(source, /Add split view to right/);
   assert.match(source, /Move to new tab/);
-  assert.match(source, /Freeze terminal process/);
-  assert.match(source, /Resume terminal process/);
-  assert.match(source, /Kill terminal process/);
   assert.match(source, /Kill terminal/);
   assert.match(source, /runEditCommand\("cut"\)/);
   assert.match(source, /runEditCommand\("copy"\)/);
@@ -254,6 +301,9 @@ test("terminal pane context menu exposes pane actions", () => {
   assert.match(source, /moveTerminalToNewTab/);
   assert.match(source, /killTerminal/);
   assert.match(source, /activeSessionId/);
+  assert.doesNotMatch(source, /Freeze terminal process/);
+  assert.doesNotMatch(source, /Resume terminal process/);
+  assert.doesNotMatch(source, /Kill terminal process/);
 });
 
 test("settings switches match Codex appearance toggles", () => {
@@ -269,14 +319,30 @@ test("settings switches match Codex appearance toggles", () => {
 
 test("terminal memory watchdog can freeze runaway terminal process trees", () => {
   assert.match(source, /TERMINAL_MEMORY_WATCHDOG_CHANNEL/);
+  assert.match(source, /TERMINAL_MEMORY_WATCHDOG_VERSION/);
   assert.match(source, /DEFAULT_MEMORY_WATCHDOG_THRESHOLD_PERCENT = 75/);
+  assert.match(source, /MEMORY_WATCHDOG_INTERVAL_MS = 500/);
   assert.match(source, /ensureTerminalMemoryWatchdog/);
   assert.match(source, /__codexppTerminalProcessManager/);
+  assert.match(source, /fallbackTerminalProcessSessions/);
+  assert.match(source, /row\.ppid === process\.pid/);
+  assert.match(source, /new Set\(\["bash", "fish", "sh", "zsh"\]\)/);
   assert.match(source, /terminalSessionPid/);
   assert.match(source, /processTreeUsage/);
+  assert.match(source, /pruneStaleFrozenTerminals/);
   assert.match(source, /freezeTerminalProcessTree/);
   assert.match(source, /SIGSTOP/);
   assert.match(source, /SIGCONT/);
+  assert.match(source, /showTerminalMemoryWatchdogAlert/);
+  assert.match(source, /Terminal paused to protect Codex/);
+  assert.match(source, /terminalAlertWindow/);
+  assert.match(source, /TERMINAL_WINDOW_REPORT_CHANNEL/);
+  assert.match(source, /recordTerminalWindowReport/);
+  assert.match(source, /reportTerminalWindowState/);
+  assert.match(source, /fromWebContents/);
+  assert.match(source, /showMessageBox/);
+  assert.match(source, /Notification/);
+  assert.match(source, /formatMemoryBytes/);
   assert.match(source, /memory-watchdog-enabled/);
   assert.match(source, /memory-watchdog-threshold-percent/);
   assert.match(source, /Terminal memory watchdog/);

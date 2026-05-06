@@ -1,8 +1,8 @@
 {
   "name": "codex-plusplus-better-terminal",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Codex++ tweak for better Codex terminal panels.",
+  "description": "Codex++ tweak for split panes, native popouts, terminal shortcuts, and runaway-process protection.",
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "validate": "codexplusplus validate-tweak ."

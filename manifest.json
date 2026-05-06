@@ -1,9 +1,9 @@
 {
   "id": "co.bennett.better-terminal",
   "name": "Better Terminal",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "githubRepo": "b-nnett/codex-plusplus-better-terminal",
-  "description": "Adds terminal-tab context actions for native popouts, split terminals, custom tab titles, and autoscroll lock.",
+  "description": "Upgrades Codex terminals with split panes, native popouts, tab controls, shortcuts, and a memory watchdog.",
   "author": {
     "name": "bennett",
     "url": "https://github.com/b-nnett"

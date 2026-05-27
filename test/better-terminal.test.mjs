@@ -48,6 +48,7 @@ test("terminal tab rename uses Codex-style dialog instead of prompt", () => {
   assert.match(source, /keys\.forEach/);
   assert.match(source, /Object\.entries\(state\.titleAliases\)/);
   assert.match(source, /tab\.hasAttribute\(TITLE_ATTR\)/);
+  assert.match(source, /tab\.setAttribute\("title", alias\)/);
   assert.match(source, /closest\?\.\("\[data-tab-id\]"\)/);
   assert.match(source, /Cancel/);
   assert.match(source, /Save/);
@@ -317,6 +318,30 @@ test("settings switches match Codex appearance toggles", () => {
   assert.match(source, /data-\[state=unchecked\]:translate-x-\[2px\]/);
 });
 
+test("applies installed Nerd Font families to Codex terminals without mutating xterm internals", () => {
+  assert.match(source, /TERMINAL_CUSTOM_FONTS_KEY = "terminal-custom-fonts"/);
+  assert.match(source, /customTerminalFonts: readString\(api, TERMINAL_CUSTOM_FONTS_KEY, ""\)/);
+  assert.match(source, /--codexpp-terminal-font-family/);
+  assert.match(source, /applyTerminalFontStack\(state\)/);
+  assert.match(source, /terminalFontStack\(state\?\.customTerminalFonts \|\| ""\)/);
+  assert.match(source, /customTerminalFontFamilies/);
+  assert.match(source, /quoteFontFamily/);
+  assert.match(source, /\[data-codex-terminal\] \.xterm/);
+  assert.match(source, /\[id\^="terminal-panel-"\] \.xterm-rows span/);
+  assert.match(source, /MesloLGS Nerd Font Mono/);
+  assert.match(source, /MesloLGM Nerd Font Mono/);
+  assert.match(source, /Symbols Nerd Font Mono/);
+  assert.match(source, /Custom terminal fonts/);
+  assert.match(source, /nativeTextInput/);
+  assert.match(source, /\.xterm-fg-0/);
+  assert.match(source, /\.xterm-bg-0/);
+  assert.match(source, /#080808/);
+  assert.doesNotMatch(source, /TERMINAL_GOOGLE_FONT_CSS_URL/);
+  assert.doesNotMatch(source, /applyTerminalFont\(/);
+  assert.doesNotMatch(source, /findXtermInstances/);
+  assert.doesNotMatch(source, /terminal\.options\.fontFamily = fontFamily/);
+});
+
 test("terminal memory watchdog can freeze runaway terminal process trees", () => {
   assert.match(source, /TERMINAL_MEMORY_WATCHDOG_CHANNEL/);
   assert.match(source, /TERMINAL_MEMORY_WATCHDOG_VERSION/);
@@ -369,7 +394,6 @@ test("terminal split tabs use compact grouped presentation and running icon", ()
   assert.match(source, /addEventListener\("codexpp:terminal-manager-snapshots"/);
   assert.match(source, /removeEventListener\("codexpp:terminal-manager-snapshots"/);
   assert.match(source, /__codexppTerminalManager/);
-  assert.match(source, /manager\?\.sessionSnapshots instanceof Map/);
   assert.match(source, /terminalSnapshotAppearsBusy/);
   assert.match(source, /terminalTextAppearsBusy/);
   assert.match(source, /terminalTextBusyState/);
@@ -395,6 +419,9 @@ test("terminal split tabs use compact grouped presentation and running icon", ()
   assert.match(source, /findTerminalTabs\(root\)\.forEach/);
   assert.match(source, /svg\.innerHTML = FILLED_TERMINAL_ICON_INNER/);
   assert.match(source, /setAttribute\(RUNNING_TERMINAL_BADGE_ATTR, "true"\)/);
+  assert.doesNotMatch(source, /\n\s+applyFilledTerminalIcon\(node\);/);
+  assert.doesNotMatch(source, /\n\s+applyRunningTerminalBadge\(node\);/);
+  assert.doesNotMatch(source, /setElementLabel/);
   assert.match(source, /restoreTerminalIcons\(document\)/);
   assert.match(source, /svg\.innerHTML = original/);
   assert.match(source, /restoreTerminalIcon\(svg\)/);

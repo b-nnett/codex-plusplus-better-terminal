@@ -1770,6 +1770,33 @@ function installStyles() {
   const style = document.createElement("style");
   style.id = STYLE_ID;
   style.textContent = `
+    :root {
+      --codexpp-terminal-font-family: ${terminalFontStack()};
+    }
+
+    [data-codex-terminal] .xterm,
+    [data-codex-terminal] .xterm-rows,
+    [data-codex-terminal] .xterm-rows span,
+    [data-codex-terminal] .xterm-helper-textarea,
+    [data-codex-terminal] .xterm-accessibility-tree,
+    [id^="terminal-panel-"] .xterm,
+    [id^="terminal-panel-"] .xterm-rows,
+    [id^="terminal-panel-"] .xterm-rows span,
+    [id^="terminal-panel-"] .xterm-helper-textarea,
+    [id^="terminal-panel-"] .xterm-accessibility-tree {
+      font-family: var(--codexpp-terminal-font-family) !important;
+    }
+
+    [data-codex-terminal] .xterm .xterm-fg-0,
+    [id^="terminal-panel-"] .xterm .xterm-fg-0 {
+      color: #080808 !important;
+    }
+
+    [data-codex-terminal] .xterm .xterm-bg-0,
+    [id^="terminal-panel-"] .xterm .xterm-bg-0 {
+      background-color: #080808 !important;
+    }
+
     [${MENU_ATTR}="root"] {
       position: fixed;
       z-index: 2147483647;
@@ -2143,6 +2170,10 @@ function installStyles() {
     }
   `;
   document.head.appendChild(style);
+}
+
+function terminalFontStack() {
+  return `"MesloLGS Nerd Font Mono", "MesloLGM Nerd Font Mono", "MesloLGL Nerd Font Mono", "MesloLGSDZ Nerd Font Mono", "MesloLGMDZ Nerd Font Mono", "MesloLGLDZ Nerd Font Mono", "Symbols Nerd Font Mono", "DroidSansM Nerd Font", "DroidSansM Nerd Font Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace`;
 }
 
 function handleContextMenu(state, event) {
@@ -4406,53 +4437,14 @@ function readPageTerminalManagerSnapshots(state, options = {}) {
   ) {
     return state.terminalManagerSnapshotCache.snapshots;
   }
-  const requestId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const attr = camel(TERMINAL_MANAGER_SNAPSHOT_ATTR);
   const bridged = parseTerminalManagerSnapshotPayload(document.documentElement.dataset[attr]);
   if (bridged) {
     if (state) state.terminalManagerSnapshotCache = { cacheKey, readAt: now, snapshots: bridged };
     return bridged;
   }
-  const script = document.createElement("script");
-  const shouldIncludeBuffer = JSON.stringify(includeBuffer);
-  script.textContent = `(() => {
-    const manager = globalThis.__codexppTerminalManager;
-    const includeBuffer = ${shouldIncludeBuffer};
-    const snapshots = [];
-    try {
-      if (manager?.sessionSnapshots instanceof Map) {
-        for (const [sessionId, snapshot] of manager.sessionSnapshots.entries()) {
-          snapshots.push({
-            sessionId,
-            cwd: snapshot?.cwd || "",
-            shell: snapshot?.shell || "",
-            title: snapshot?.title || "",
-            rawShellTitle: snapshot?.rawShellTitle || "",
-            buffer: includeBuffer ? (snapshot?.buffer || "") : "",
-            truncated: Boolean(snapshot?.truncated),
-            attached: Boolean(manager.attachedSessionIds?.has?.(sessionId)),
-            pending: Boolean(manager.pendingSessionActions?.has?.(sessionId)),
-          });
-        }
-      }
-      document.documentElement.dataset.${attr} = JSON.stringify({ requestId: ${JSON.stringify(requestId)}, snapshots });
-    } catch (error) {
-      document.documentElement.dataset.${attr} = JSON.stringify({ requestId: ${JSON.stringify(requestId)}, snapshots: [], error: String(error) });
-    }
-  })();`;
-  try {
-    document.documentElement.appendChild(script);
-    script.remove();
-    const raw = document.documentElement.dataset[attr];
-    delete document.documentElement.dataset[attr];
-    const payload = JSON.parse(raw || "null");
-    if (payload?.requestId !== requestId || !Array.isArray(payload.snapshots)) return [];
-    if (state) state.terminalManagerSnapshotCache = { cacheKey, readAt: now, snapshots: payload.snapshots };
-    return payload.snapshots;
-  } catch (error) {
-    state.api.log.debug("[better-terminal] terminal manager snapshot probe failed", String(error));
-    return [];
-  }
+  if (state) state.terminalManagerSnapshotCache = { cacheKey, readAt: now, snapshots: [] };
+  return [];
 }
 
 function parseTerminalManagerSnapshotPayload(raw) {

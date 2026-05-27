@@ -10,6 +10,7 @@ Better Terminal is a [Codex++](https://github.com/b-nnett/codex-plusplus) tweak 
 - Keep up to six live panes grouped in one tab, with resizeable dividers and pane-aware `Cmd+W`.
 - Pop a terminal into a Codex mini-window with matching terminal chrome, always-on-top support, and return-to-tab controls.
 - Rename terminal tabs with a Codex-style dialog and persistent local titles.
+- Use installed Nerd Font Mono families in Codex terminals for powerline and icon glyphs.
 - Switch focused terminal tabs with `Cmd+1` through `Cmd+9`, and rename with `Cmd+Option+R`.
 - Clear the focused terminal with `Cmd+K`.
 - Toggle autoscroll per terminal pane or set the default from Better Terminal settings.

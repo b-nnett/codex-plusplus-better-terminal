@@ -317,6 +317,22 @@ test("settings switches match Codex appearance toggles", () => {
   assert.match(source, /data-\[state=unchecked\]:translate-x-\[2px\]/);
 });
 
+test("applies installed Nerd Font families to Codex terminals without mutating xterm internals", () => {
+  assert.match(source, /--codexpp-terminal-font-family/);
+  assert.match(source, /\[data-codex-terminal\] \.xterm/);
+  assert.match(source, /\[id\^="terminal-panel-"\] \.xterm-rows span/);
+  assert.match(source, /MesloLGS Nerd Font Mono/);
+  assert.match(source, /MesloLGM Nerd Font Mono/);
+  assert.match(source, /Symbols Nerd Font Mono/);
+  assert.match(source, /\.xterm-fg-0/);
+  assert.match(source, /\.xterm-bg-0/);
+  assert.match(source, /#080808/);
+  assert.doesNotMatch(source, /TERMINAL_GOOGLE_FONT_CSS_URL/);
+  assert.doesNotMatch(source, /applyTerminalFont/);
+  assert.doesNotMatch(source, /findXtermInstances/);
+  assert.doesNotMatch(source, /terminal\.options\.fontFamily = fontFamily/);
+});
+
 test("terminal memory watchdog can freeze runaway terminal process trees", () => {
   assert.match(source, /TERMINAL_MEMORY_WATCHDOG_CHANNEL/);
   assert.match(source, /TERMINAL_MEMORY_WATCHDOG_VERSION/);
@@ -369,7 +385,6 @@ test("terminal split tabs use compact grouped presentation and running icon", ()
   assert.match(source, /addEventListener\("codexpp:terminal-manager-snapshots"/);
   assert.match(source, /removeEventListener\("codexpp:terminal-manager-snapshots"/);
   assert.match(source, /__codexppTerminalManager/);
-  assert.match(source, /manager\?\.sessionSnapshots instanceof Map/);
   assert.match(source, /terminalSnapshotAppearsBusy/);
   assert.match(source, /terminalTextAppearsBusy/);
   assert.match(source, /terminalTextBusyState/);

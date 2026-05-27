@@ -52,6 +52,7 @@ const TERMINAL_MEMORY_WATCHDOG_VERSION = 6;
 const TERMINAL_WINDOW_REPORT_API_CHANNEL = "terminal-window-report-v1";
 const TERMINAL_WINDOW_REPORT_CHANNEL = "codexpp:co.bennett.better-terminal:terminal-window-report-v1";
 const TERMINAL_WINDOW_BACKGROUND = "#202020";
+const TERMINAL_CUSTOM_FONTS_KEY = "terminal-custom-fonts";
 const TERMINAL_POPOUT_STALE_MS = 30_000;
 const SCROLL_STICKINESS_PX = 8;
 const APPLY_POLL_INTERVAL_MS = 5000;
@@ -1452,6 +1453,7 @@ function startRenderer(self, api) {
     memoryWatchdogThresholdPercent: readNumber(api, "memory-watchdog-threshold-percent", DEFAULT_MEMORY_WATCHDOG_THRESHOLD_PERCENT),
     memoryWatchdogStatus: null,
     memoryWatchdogTimer: null,
+    customTerminalFonts: readString(api, TERMINAL_CUSTOM_FONTS_KEY, ""),
     titleAliases: readJson(api, "title-aliases", {}),
     defaultTitles: readJson(api, "default-titles", {}),
     observer: null,
@@ -1688,6 +1690,7 @@ function stopRenderer(state) {
   document.documentElement.removeAttribute(SPLIT_DRAGGING_ATTR);
   document.documentElement.removeAttribute(SPLIT_DROP_ATTR);
   document.documentElement.removeAttribute(TERMINAL_WINDOW_ATTR);
+  document.documentElement.style.removeProperty("--codexpp-terminal-font-family");
   state.runningSessionIds?.clear?.();
   state.finishedSessionIds?.clear?.();
   document.getElementById(STYLE_ID)?.remove();
@@ -1760,6 +1763,7 @@ function apply(state) {
   applySplitState(state, root);
   applyRunningTerminalIcons(state, document);
   applyTerminalPopoutPlaceholders(state, root);
+  applyTerminalFontStack(state);
   applyAutoscrollLock(state, root);
   updateTerminalFocusState(state, root);
   if (state.terminalWindowMode) applyTerminalWindowMode(state);
@@ -1771,7 +1775,7 @@ function installStyles() {
   style.id = STYLE_ID;
   style.textContent = `
     :root {
-      --codexpp-terminal-font-family: ${terminalFontStack()};
+      --codexpp-terminal-font-family: ${terminalFontStack("")};
     }
 
     [data-codex-terminal] .xterm,
@@ -2172,8 +2176,44 @@ function installStyles() {
   document.head.appendChild(style);
 }
 
-function terminalFontStack() {
-  return `"MesloLGS Nerd Font Mono", "MesloLGM Nerd Font Mono", "MesloLGL Nerd Font Mono", "MesloLGSDZ Nerd Font Mono", "MesloLGMDZ Nerd Font Mono", "MesloLGLDZ Nerd Font Mono", "Symbols Nerd Font Mono", "DroidSansM Nerd Font", "DroidSansM Nerd Font Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace`;
+function applyTerminalFontStack(state) {
+  document.documentElement.style.setProperty("--codexpp-terminal-font-family", terminalFontStack(state?.customTerminalFonts || ""));
+}
+
+function terminalFontStack(customFonts = "") {
+  return [
+    ...customTerminalFontFamilies(customFonts),
+    "MesloLGS Nerd Font Mono",
+    "MesloLGM Nerd Font Mono",
+    "MesloLGL Nerd Font Mono",
+    "MesloLGSDZ Nerd Font Mono",
+    "MesloLGMDZ Nerd Font Mono",
+    "MesloLGLDZ Nerd Font Mono",
+    "Symbols Nerd Font Mono",
+    "DroidSansM Nerd Font",
+    "DroidSansM Nerd Font Mono",
+  ].map(quoteFontFamily).concat([
+    "ui-monospace",
+    "SFMono-Regular",
+    "Menlo",
+    "Monaco",
+    "Consolas",
+    '"Liberation Mono"',
+    "monospace",
+  ]).join(", ");
+}
+
+function customTerminalFontFamilies(value) {
+  return String(value || "")
+    .split(/[,\n]/)
+    .map((font) => font.trim().replace(/^["']|["']$/g, ""))
+    .filter(Boolean)
+    .filter((font, index, fonts) => fonts.indexOf(font) === index)
+    .slice(0, 12);
+}
+
+function quoteFontFamily(value) {
+  return `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 function handleContextMenu(state, event) {
@@ -4114,16 +4154,18 @@ function applyTabTitles(state, root) {
       if (!tab.dataset[camel(ORIGINAL_TEXT_ATTR)]) {
         tab.dataset[camel(ORIGINAL_TEXT_ATTR)] = visibleTitle;
       }
-      setElementLabel(tab, stableTitle);
       tab.setAttribute(TITLE_ATTR, stableTitle);
+      tab.setAttribute("title", stableTitle);
+      terminalTabActivationTarget(tab)?.setAttribute("title", stableTitle);
       return;
     }
     if (!alias) {
       if (tab.hasAttribute(TITLE_ATTR)) {
-        const original = tab.dataset[camel(ORIGINAL_TEXT_ATTR)];
         const fallback = keys.map((key) => state.defaultTitles[key]).find(Boolean);
-        if (fallback) setElementLabel(tab, fallback);
-        else if (original) setElementLabel(tab, original);
+        if (fallback) {
+          tab.setAttribute("title", fallback);
+          terminalTabActivationTarget(tab)?.setAttribute("title", fallback);
+        }
         tab.removeAttribute(TITLE_ATTR);
         delete tab.dataset[camel(ORIGINAL_TEXT_ATTR)];
       }
@@ -4132,8 +4174,9 @@ function applyTabTitles(state, root) {
     if (!tab.dataset[camel(ORIGINAL_TEXT_ATTR)]) {
       tab.dataset[camel(ORIGINAL_TEXT_ATTR)] = compactText(tab.textContent || "");
     }
-    setElementLabel(tab, alias);
     tab.setAttribute(TITLE_ATTR, alias);
+    tab.setAttribute("title", alias);
+    terminalTabActivationTarget(tab)?.setAttribute("title", alias);
   });
 }
 
@@ -4201,10 +4244,6 @@ function activeTerminalSessionInRoot(state, root) {
 function clearSplitTabPresentation(root = document) {
   root.querySelectorAll(`[${SPLIT_TAB_ATTR}]`).forEach((node) => {
     if (!(node instanceof HTMLElement)) return;
-    const original = node.dataset[camel(SPLIT_ORIGINAL_TEXT_ATTR)];
-    if (original && node.getAttribute(SPLIT_TAB_ATTR) === "primary") {
-      setElementLabel(terminalTabActivationTarget(node), original);
-    }
     node.removeAttribute(SPLIT_TAB_ATTR);
     node.removeAttribute("aria-hidden");
     delete node.dataset[camel(SPLIT_ORIGINAL_TEXT_ATTR)];
@@ -4239,7 +4278,6 @@ function applyCombinedSplitTab(root, splitPair, primaryMarker, markers) {
       node.setAttribute("aria-hidden", "true");
     });
   }
-  setElementLabel(terminalTabActivationTarget(primaryMarker), combinedTitle);
   primaryMarker.setAttribute("title", fullTitle);
 }
 
@@ -4310,18 +4348,7 @@ function applyRunningTerminalIcons(state, root) {
     if (node instanceof HTMLElement) node.removeAttribute(RUNNING_TERMINAL_BADGE_ATTR);
   });
   root.querySelectorAll(`svg[${FILLED_TERMINAL_ICON_MARK}="true"]`).forEach((svg) => {
-    const tab = svg.closest("[data-tab-id^='terminal:']");
-    const session = terminalSessionFromNode(state, tab);
-    if (
-      !session?.sessionId ||
-      (
-        !runningSessions.has(session.sessionId) &&
-        !finishedSessions.has(session.sessionId) &&
-        !frozenSessions.has(session.sessionId)
-      )
-    ) {
-      restoreTerminalIcon(svg);
-    }
+    restoreTerminalIcon(svg);
   });
 
   const splitPair = currentSplitPairForRoot(state, root);
@@ -4332,40 +4359,32 @@ function applyRunningTerminalIcons(state, root) {
     root.querySelectorAll(`[data-tab-id^="terminal:"][${SPLIT_TAB_ATTR}="primary"]`).forEach((node) => {
       if (!(node instanceof HTMLElement)) return;
       node.setAttribute(RUNNING_TERMINAL_ATTR, "true");
-      applyFilledTerminalIcon(node);
     });
   } else if (splitIsFinished) {
     root.querySelectorAll(`[data-tab-id^="terminal:"][${SPLIT_TAB_ATTR}="primary"]`).forEach((node) => {
       if (!(node instanceof HTMLElement)) return;
       node.setAttribute(FINISHED_TERMINAL_ATTR, "true");
-      applyFilledTerminalIcon(node);
-      applyRunningTerminalBadge(node);
     });
   }
   if (splitIsFrozen) {
     root.querySelectorAll(`[data-tab-id^="terminal:"][${SPLIT_TAB_ATTR}="primary"]`).forEach((node) => {
       if (!(node instanceof HTMLElement)) return;
       node.setAttribute(FROZEN_TERMINAL_ATTR, "true");
-      applyFilledTerminalIcon(node);
     });
   }
   for (const sessionId of runningSessions) {
     terminalTabElementsForSession(root, sessionId).forEach((node) => {
       node.setAttribute(RUNNING_TERMINAL_ATTR, "true");
-      applyFilledTerminalIcon(node);
     });
   }
   for (const sessionId of finishedSessions) {
     terminalTabElementsForSession(root, sessionId).forEach((node) => {
       node.setAttribute(FINISHED_TERMINAL_ATTR, "true");
-      applyFilledTerminalIcon(node);
-      applyRunningTerminalBadge(node);
     });
   }
   for (const sessionId of frozenSessions) {
     terminalTabElementsForSession(root, sessionId).forEach((node) => {
       node.setAttribute(FROZEN_TERMINAL_ATTR, "true");
-      applyFilledTerminalIcon(node);
     });
   }
 }
@@ -4537,8 +4556,6 @@ function restoreTabTitles() {
   clearSplitTabPresentation(document);
   document.querySelectorAll(`[${TITLE_ATTR}]`).forEach((node) => {
     if (!(node instanceof HTMLElement)) return;
-    const original = node.dataset[camel(ORIGINAL_TEXT_ATTR)];
-    if (original) setElementLabel(node, original);
     node.removeAttribute(TITLE_ATTR);
     delete node.dataset[camel(ORIGINAL_TEXT_ATTR)];
     delete node.dataset[camel(TAB_KEY_ATTR)];
@@ -5054,6 +5071,15 @@ function settingsSection(state) {
         syncMemoryWatchdogSettingsToMain(state);
       }),
     ),
+    settingsRow(
+      "Custom terminal fonts",
+      "Font family names to try before Better Terminal defaults.",
+      nativeTextInput("Custom terminal fonts", state.customTerminalFonts, (next) => {
+        state.customTerminalFonts = next;
+        state.api.storage.set(TERMINAL_CUSTOM_FONTS_KEY, next);
+        apply(state);
+      }),
+    ),
   );
   section.appendChild(card);
   return section;
@@ -5129,6 +5155,23 @@ function nativeNumberInput(label, initial, onChange) {
   return wrapper;
 }
 
+function nativeTextInput(label, initial, onChange) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.value = String(initial || "");
+  input.placeholder = "MesloLGS Nerd Font Mono, JetBrainsMono Nerd Font";
+  input.setAttribute("aria-label", label);
+  input.className = "w-80 max-w-[42vw] rounded-xl border border-token-border bg-token-main-surface-primary px-3 py-2 text-sm text-token-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-token-focus-border";
+  input.addEventListener("change", () => {
+    input.value = customTerminalFontFamilies(input.value).join(", ");
+    onChange(input.value);
+  });
+  input.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+  });
+  return input;
+}
+
 function syncMemoryWatchdogSettingsToMain(state) {
   state.api.ipc.invoke?.(TERMINAL_MEMORY_WATCHDOG_CHANNEL, {
     action: "settings",
@@ -5169,18 +5212,6 @@ function exposeMemoryWatchdogStatus(status) {
   } catch {}
 }
 
-function setElementLabel(el, label) {
-  const textNode = Array.from(el.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
-  if (textNode) {
-    textNode.textContent = label;
-    return;
-  }
-  const labelNode = Array.from(el.querySelectorAll("span, div"))
-    .find((node) => node instanceof HTMLElement && compactText(node.textContent || ""));
-  if (labelNode) labelNode.textContent = label;
-  else el.textContent = label;
-}
-
 function readBool(api, key, fallback) {
   return Boolean(api.storage.get(key, fallback));
 }
@@ -5188,6 +5219,11 @@ function readBool(api, key, fallback) {
 function readNumber(api, key, fallback) {
   const value = Number(api.storage.get(key, fallback));
   return Number.isFinite(value) ? value : fallback;
+}
+
+function readString(api, key, fallback) {
+  const value = api.storage.get(key, fallback);
+  return typeof value === "string" ? value : fallback;
 }
 
 function readJson(api, key, fallback) {
